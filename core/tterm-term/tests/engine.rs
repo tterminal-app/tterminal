@@ -207,6 +207,30 @@ fn damage_reported_after_feed() {
     }
 }
 
+/// 閒置(沒有 feed / resize / 捲動)時不得回報 damage——alacritty 每次都會把
+/// 游標行算進去,若照單全收,UI 會以 60 fps 不停重畫靜止的畫面。
+#[test]
+fn no_damage_when_idle() {
+    let mut e = TermEngine::new(40, 10, 100);
+    e.feed(b"prompt$ ");
+    assert_ne!(e.take_damage(), Damage::Lines(vec![]), "feed 後應有 damage");
+    for _ in 0..3 {
+        assert_eq!(e.take_damage(), Damage::Lines(vec![]), "閒置時不應有 damage");
+    }
+
+    // 會改變畫面的操作之後要再回報一次
+    e.scroll_display(1);
+    assert_ne!(e.take_damage(), Damage::Lines(vec![]), "捲動後應有 damage");
+    assert_eq!(e.take_damage(), Damage::Lines(vec![]));
+
+    e.resize(30, 8);
+    assert_ne!(e.take_damage(), Damage::Lines(vec![]), "resize 後應有 damage");
+    assert_eq!(e.take_damage(), Damage::Lines(vec![]));
+
+    e.feed(b"x");
+    assert_ne!(e.take_damage(), Damage::Lines(vec![]), "再次 feed 後應有 damage");
+}
+
 #[test]
 fn resize_reflow_no_panic() {
     let mut e = TermEngine::new(40, 10, 100);

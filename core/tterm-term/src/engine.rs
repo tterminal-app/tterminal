@@ -107,6 +107,12 @@ pub struct TermEngine {
     size: GridSize,
     osc7: Osc7Scanner,
     current_dir: Option<String>,
+    /// 上次 `take_damage` 之後是否有任何會改變畫面的操作(feed / resize / 捲動)。
+    ///
+    /// alacritty_terminal 的 `damage()` 每次都會把游標所在行算進去,就算什麼都
+    /// 沒發生——單靠它判斷的話,閒置的終端每個 poll tick 都「有變動」,UI 就以
+    /// 60 fps 不停重拷 grid、重排文字。所以另外記一個 flag,沒動過就回報無 damage。
+    dirty: bool,
 }
 
 /// OSC 7(current working directory)掃描器。
@@ -209,11 +215,17 @@ impl TermEngine {
             size,
             osc7: Osc7Scanner::default(),
             current_dir: None,
+            // 初始畫面要畫一次
+            dirty: true,
         }
     }
 
     /// 餵入 PTY / SSH 端來的 bytes。
     pub fn feed(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.dirty = true;
         if let Some(cwd) = self.osc7.scan(bytes) {
             self.current_dir = Some(cwd);
         }
@@ -243,14 +255,20 @@ impl TermEngine {
     pub fn resize(&mut self, cols: usize, rows: usize) {
         self.size = GridSize { cols, rows };
         self.term.resize(self.size);
+        self.dirty = true;
     }
 
     pub fn size(&self) -> GridSize {
         self.size
     }
 
-    /// 取出並清空 damage。
+    /// 取出並清空 damage。上次呼叫之後畫面沒動過就回傳空的 `Damage::Lines`。
     pub fn take_damage(&mut self) -> Damage {
+        if !std::mem::take(&mut self.dirty) {
+            // alacritty 仍會回報游標行;閒置時直接忽略(見 `dirty`)。
+            self.term.reset_damage();
+            return Damage::Lines(Vec::new());
+        }
         let damage = match self.term.damage() {
             TermDamage::Full => Damage::Full,
             TermDamage::Partial(iter) => Damage::Lines(
@@ -309,11 +327,13 @@ impl TermEngine {
     /// 捲動 viewport(正值 = 往歷史方向)。
     pub fn scroll_display(&mut self, delta: i32) {
         self.term.scroll_display(Scroll::Delta(delta));
+        self.dirty = true;
     }
 
     /// 回到最新輸出(有輸入時應呼叫,與一般終端行為一致)。
     pub fn scroll_to_bottom(&mut self) {
         self.term.scroll_display(Scroll::Bottom);
+        self.dirty = true;
     }
 
     /// 目前的終端模式(見 [`crate::modes`]);輸入編碼器需要它來決定
